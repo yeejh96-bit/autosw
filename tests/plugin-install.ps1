@@ -66,6 +66,19 @@ function Cache([string]$Profile, [string]$Version) {
   $installed[0].FullName
 }
 
+function CheckSkills([string]$Cache) {
+  $documents = @(Get-ChildItem -LiteralPath (Join-Path $Cache 'skills') -Recurse -Filter '*.md' -File)
+  foreach ($skill in @('autosw-document','autosw-ledger','autosw-review','autosw-convert','autosw-setup')) {
+    if (-not [IO.File]::Exists((Join-Path $Cache "skills/$skill/SKILL.md"))) { throw "설치본에 스킬이 없습니다: $skill" }
+  }
+  foreach ($document in $documents) {
+    foreach ($link in [regex]::Matches([IO.File]::ReadAllText($document.FullName), '\]\(([^)#:]+)(#[^)]*)?\)')) {
+      $path = Join-Path $document.DirectoryName $link.Groups[1].Value
+      if (-not [IO.File]::Exists([IO.Path]::GetFullPath($path))) { throw "스킬의 연결이 끊어졌습니다: $($document.Name) → $($link.Groups[1].Value)" }
+    }
+  }
+}
+
 function Setup([string]$Cache, [string]$Workspace, [string]$Version) {
   $diagnosis = Run $powershell @('-NoProfile', '-NonInteractive', '-File', (Join-Path $Cache 'scripts/install.ps1'), '-Workspace', $Workspace) | ConvertFrom-Json
   if (-not $diagnosis.workspaceInitialized -or ($diagnosis.checks | Where-Object name -eq 'autosw Rust').version -ne $Version) {
@@ -98,7 +111,7 @@ try {
   $beforeSettings = (Get-FileHash -LiteralPath $settings).Hash
 
   FixtureGit @('rm', '-q', '-r', '--', '.')
-  foreach ($entry in @('.agents','.claude-plugin','plugin.json','scripts','runtime','skills','docs','README.md','NOTICE','LICENSE','src/hwpx_layout/data')) {
+  foreach ($entry in @('.agents','.claude-plugin','plugin.json','scripts','runtime','skills','docs','README.md','NOTICE','LICENSE','agents')) {
     $destination = Join-Path $feed $entry
     [void][IO.Directory]::CreateDirectory((Split-Path -Parent $destination))
     Copy-Item -LiteralPath (Join-Path $root $entry) -Destination $destination -Recurse
@@ -129,8 +142,7 @@ try {
   $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes('& ' + $escaped + '; exit $LASTEXITCODE'))
   Run $powershell @('-NoProfile','-NonInteractive','-EncodedCommand',$encoded) | Out-Null
   if ([IO.File]::ReadAllText((Join-Path $newWorkspace 'drafts/quote.json')) -cne $content) { throw 'Windows PowerShell에서 원고 인자가 달라졌습니다.' }
-  $guide = Run $powershell @('-NoProfile','-NonInteractive','-File',(Join-Path $fresh 'scripts/autosw.ps1'),'guide','--topic','references/convert.md') | ConvertFrom-Json
-  if ($guide.topic -ne 'references/convert.md') { throw 'Codex 설치본에서 변환 지침을 찾지 못했습니다.' }
+  CheckSkills $fresh
 
   $claudeProfile = Join-Path $test 'claude-profile'
   [void][IO.Directory]::CreateDirectory($claudeProfile)
@@ -140,8 +152,10 @@ try {
   $claudeCache = Join-Path $claudeProfile "plugins/cache/autosw-marketplace/autosw/$version"
   if ((ReadJson (Join-Path $claudeCache '.claude-plugin/plugin.json')).version -ne $version) { throw 'Claude Code 설치 버전이 다릅니다.' }
   Setup $claudeCache $work $version
-  $guide = Run $powershell @('-NoProfile','-NonInteractive','-File',(Join-Path $claudeCache 'scripts/autosw.ps1'),'guide','--topic','references/convert.md') | ConvertFrom-Json
-  if ($guide.topic -ne 'references/convert.md') { throw 'Claude Code 설치본에서 변환 지침을 찾지 못했습니다.' }
+  CheckSkills $claudeCache
+  foreach ($agent in @('source-reader','fact-checker')) {
+    if (-not [IO.File]::Exists((Join-Path $claudeCache "agents/$agent.md"))) { throw "Claude Code 설치본에 보조 에이전트가 없습니다: $agent" }
+  }
   if ($beforeLedger -ne (Get-FileHash -LiteralPath $ledger).Hash -or $beforeSettings -ne (Get-FileHash -LiteralPath $settings).Hash) { throw 'Claude Code 설정이 기존 업무 파일을 변경했습니다.' }
   Write-Output "Claude Code 신규 설치와 Codex 업무 폴더 공동 사용 통과"
   $badWorkspace = Join-Path $test '손상 패키지 시험'

@@ -63,14 +63,68 @@ fn text_element(doc: &ParsedXml, node: usize, value: &str) -> Result<String, Str
         ))
     }
 }
-fn paragraph_replacement(doc: &ParsedXml, paragraph: usize, value: &str) -> Result<String, String> {
+const CHARACTER_ATTR: &str = "charPrIDRef";
+fn character_id(doc: &ParsedXml, paragraph: usize) -> Option<String> {
+    doc.children_hp(paragraph, "run")
+        .first()
+        .and_then(|&run| doc.nodes[run].attr(CHARACTER_ATTR))
+        .map(str::to_owned)
+}
+// run 여는 태그의 charPrIDRef 값만 바꾼다. 다른 속성·따옴표·공백은 그대로 둔다.
+fn run_opening(doc: &ParsedXml, run: usize, character: Option<&str>) -> Result<String, String> {
+    let r = &doc.nodes[run];
+    let opening = &doc.xml[r.start..r.open_end];
+    let Some(character) = character else {
+        return Ok(opening.to_owned());
+    };
+    let unsupported = || "글자 서식을 바꿀 run의 charPrIDRef를 찾지 못했습니다.".to_owned();
+    let name_at = opening
+        .match_indices(CHARACTER_ATTR)
+        .map(|(i, _)| i)
+        .find(|&i| {
+            opening[..i].ends_with(char::is_whitespace)
+                && opening[i + CHARACTER_ATTR.len()..]
+                    .trim_start()
+                    .starts_with('=')
+        })
+        .ok_or_else(unsupported)?;
+    let after_name = name_at + CHARACTER_ATTR.len();
+    let rest = &opening[after_name..];
+    let quote_at = after_name + rest.find(['"', '\'']).ok_or_else(unsupported)?;
+    let quote = &opening[quote_at..quote_at + 1];
+    let value_end = quote_at
+        + 1
+        + opening[quote_at + 1..]
+            .find(quote)
+            .ok_or_else(unsupported)?;
+    Ok(format!(
+        "{}{}{}",
+        &opening[..quote_at + 1],
+        xml_escape(character)?,
+        &opening[value_end..]
+    ))
+}
+fn paragraph_replacement(
+    doc: &ParsedXml,
+    paragraph: usize,
+    value: &str,
+    character: Option<&str>,
+) -> Result<String, String> {
     let p = &doc.nodes[paragraph];
     let mut edits = Vec::new();
     for (index, run) in doc.children_hp(paragraph, "run").into_iter().enumerate() {
         let r = &doc.nodes[run];
         let value = if index == 0 { value } else { "" };
+        let opening = run_opening(doc, run, character)?;
         if let Some(&t) = r.children.first() {
             let node = &doc.nodes[t];
+            if character.is_some() {
+                edits.push(Edit {
+                    start: r.start,
+                    end: r.open_end,
+                    value: opening,
+                });
+            }
             edits.push(Edit {
                 start: node.start,
                 end: node.end,
@@ -80,14 +134,9 @@ fn paragraph_replacement(doc: &ParsedXml, paragraph: usize, value: &str) -> Resu
             let prefix = prefix(r);
             let content = format!("<{prefix}t>{}</{prefix}t>", text_content(value, &prefix)?);
             let replacement = if r.self_closing {
-                let opening = &doc.xml[r.start..r.end];
                 format!("{}>{content}</{}>", &opening[..opening.len() - 2], r.name)
             } else {
-                format!(
-                    "{}{content}{}",
-                    &doc.xml[r.start..r.open_end],
-                    &doc.xml[r.close_start..r.end]
-                )
+                format!("{opening}{content}{}", &doc.xml[r.close_start..r.end])
             };
             edits.push(Edit {
                 start: r.start,
@@ -183,7 +232,15 @@ pub fn prepare_hwpx(bytes: &[u8], request: &Value) -> Result<Prepared, String> {
     for change in changes {
         exact_keys(
             change,
-            &["target", "label", "source", "action", "expected", "values"],
+            &[
+                "target",
+                "label",
+                "source",
+                "action",
+                "expected",
+                "values",
+                "characterFrom",
+            ],
             "변경",
         )?;
         let target_name = field_string(change, "target");
@@ -241,12 +298,46 @@ pub fn prepare_hwpx(bytes: &[u8], request: &Value) -> Result<Prepared, String> {
             }
         }
         let parsed = internal(&index, &target.section);
+        // 선택: 같은 문서의 다른 칸·문단에 있는 글자 서식(색 등)을 그대로 가져온다.
+        let character = match change.get("characterFrom") {
+            None => None,
+            Some(from) => {
+                if action != "set" {
+                    return Err("글자 서식 가져오기는 set 입력에서만 쓸 수 있습니다.".into());
+                }
+                let source = from
+                    .as_str()
+                    .and_then(|key| find_target(&index, key))
+                    .filter(|t| t.section == target.section)
+                    .ok_or_else(|| {
+                        format!(
+                            "글자 서식을 가져올 위치가 없습니다: {}",
+                            field_string(change, "characterFrom")
+                        )
+                    })?;
+                let source_xml = internal(&index, &source.section);
+                let ids: HashSet<_> = source
+                    .paragraphs
+                    .iter()
+                    .map(|&p| character_id(source_xml, p))
+                    .collect();
+                match ids.into_iter().collect::<Vec<_>>().as_slice() {
+                    [Some(id)] => Some(id.clone()),
+                    _ => {
+                        return Err(format!(
+                            "가져올 글자 서식이 하나로 정해지지 않습니다: {}",
+                            field_string(change, "characterFrom")
+                        ));
+                    }
+                }
+            }
+        };
         for (paragraph_index, &paragraph) in target.paragraphs.iter().enumerate() {
             if !touched.insert(identity(&index, target, paragraph)) {
                 return Err("같은 문단·셀에 중복 입력이 있습니다.".into());
             }
             let value = values[paragraph_index].as_str().unwrap();
-            if value != target.before[paragraph_index] {
+            if value != target.before[paragraph_index] || character.is_some() {
                 let section_index = edits
                     .iter()
                     .position(|(name, _)| name == &target.section)
@@ -258,11 +349,16 @@ pub fn prepare_hwpx(bytes: &[u8], request: &Value) -> Result<Prepared, String> {
                 edits[section_index].1.push(Edit {
                     start: p.start,
                     end: p.end,
-                    value: paragraph_replacement(parsed, paragraph, value)?,
+                    value: paragraph_replacement(parsed, paragraph, value, character.as_deref())?,
                 });
             }
         }
-        preview.push(json!({"target":change["target"],"label":change["label"],"source":change["source"],"action":change["action"],"before":before,"after":values}));
+        let mut item = json!({"target":change["target"],"label":change["label"],"source":change["source"],"action":change["action"],"before":before,"after":values});
+        if let Some(id) = &character {
+            item["characterFrom"] = change["characterFrom"].clone();
+            item["characterId"] = json!(id);
+        }
+        preview.push(item);
     }
     let mut replacements = Vec::new();
     for (section, mut list) in edits {
@@ -280,11 +376,21 @@ pub fn prepare_hwpx(bytes: &[u8], request: &Value) -> Result<Prepared, String> {
     let after = load_hwpx(&output)?;
     let after_index = Lookup::new(&after);
     for item in &preview {
-        if find_target(&after_index, item["target"].as_str().unwrap())
-            .map(|t| json!(t.before))
-            .as_ref()
-            != Some(&item["after"])
-        {
+        let after_target = find_target(&after_index, item["target"].as_str().unwrap());
+        if let (Some(id), Some(t)) = (item["characterId"].as_str(), after_target) {
+            let xml = internal(&after_index, &t.section);
+            if t.paragraphs.iter().any(|&p| {
+                xml.children_hp(p, "run")
+                    .iter()
+                    .any(|&r| xml.nodes[r].attr(CHARACTER_ATTR) != Some(id))
+            }) {
+                return Err(format!(
+                    "작성 후 글자 서식 대조 실패: {}",
+                    item["label"].as_str().unwrap()
+                ));
+            }
+        }
+        if after_target.map(|t| json!(t.before)).as_ref() != Some(&item["after"]) {
             return Err(format!(
                 "작성 후 값 대조 실패: {}",
                 item["label"].as_str().unwrap()
@@ -417,6 +523,51 @@ mod tests {
         changed[0] ^= 1;
         assert!(verify_hwpx(&original, &req, &changed).is_err());
         assert!(verify_hwpx(&original, &req, &original).is_err());
+    }
+    #[test]
+    fn character_from_copies_only_the_run_character_reference() {
+        let original = fixture(
+            "<hp:p><hp:run charPrIDRef=\"7\" x='1'><hp:t>1</hp:t></hp:run></hp:p><hp:p><hp:run charPrIDRef='13'/></hp:p><hp:p><hp:run charPrIDRef=\"7\"/></hp:p><hp:p><hp:run><hp:t/></hp:run></hp:p>",
+        );
+        let mut red = change(
+            "Contents/section0.xml/p0",
+            json!(["1"]),
+            "set",
+            json!(["1"]),
+        );
+        red["characterFrom"] = json!("Contents/section0.xml/p1");
+        let mut holiday = change(
+            "Contents/section0.xml/p2",
+            json!([""]),
+            "set",
+            json!(["신정"]),
+        );
+        holiday["characterFrom"] = json!("Contents/section0.xml/p1");
+        let req = request(&original, vec![red.clone(), holiday]);
+        let prepared = prepare_hwpx(&original, &req).unwrap();
+        let xml = &load_hwpx(&prepared.output).unwrap().internals[0].1.xml;
+        assert!(xml.contains("<hp:run charPrIDRef=\"13\" x='1'><hp:t>1</hp:t></hp:run>"));
+        assert!(xml.contains("<hp:run charPrIDRef=\"13\"><hp:t>신정</hp:t></hp:run>"));
+        assert!(xml.contains("<hp:run charPrIDRef='13'/>"));
+        assert_eq!(prepared.preview[0]["characterId"], "13");
+        assert_eq!(
+            verify_hwpx(&original, &req, &prepared.output).unwrap(),
+            prepared.report
+        );
+        for (from, action) in [
+            (json!("Contents/section0.xml/p3"), "set"),
+            (json!("Contents/section0.xml/p9"), "set"),
+            (json!(1), "set"),
+            (json!("Contents/section0.xml/p1"), "clear"),
+        ] {
+            let mut bad = red.clone();
+            bad["characterFrom"] = from;
+            bad["action"] = json!(action);
+            if action == "clear" {
+                bad["values"] = json!([""]);
+            }
+            assert!(prepare_hwpx(&original, &request(&original, vec![bad])).is_err());
+        }
     }
     #[test]
     fn empty_runs_clear_and_preserve_keep_original_document_contracts() {

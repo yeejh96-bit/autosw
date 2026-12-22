@@ -339,6 +339,20 @@ pub fn text(root: &Path, input: &str, extensions: &[&str]) -> Result<String> {
     Ok(value.trim_start_matches('\u{feff}').into())
 }
 
+/// Points any agent tool that opens the workspace to the installed skills.
+const WORKSPACE_GUIDE: &str = "# autosw 업무 폴더
+
+사회복지 업무 문서와 개인 장부를 다루는 폴더다. 쉬운 한국어로 짧게 답한다. 아래 업무는 설치된 autosw 플러그인의 스킬을 읽고 그 절차로 처리한다.
+
+- 계획서·결과보고서·회의록 등 문서 작성, 한글파일 만들기·고치기: `autosw-document`
+- 작성된 문서의 오류·누락 검토: `autosw-review`
+- 참여 인원 실적·지출의 조회·등록·정정·취소·집계: `autosw-ledger`
+- 한글·워드 파일 내용을 글로 읽기: `autosw-convert`
+- 처음 설정, 업데이트 뒤 확인, 실행 문제: `autosw-setup`
+
+`templates/`는 기관 양식(고치지 않음), `drafts/`는 원고와 자료, `outputs/`는 완성 문서, `previews/`는 확인용 PDF, `.autosw/`는 장부다. 장부 파일은 직접 고치지 않는다.
+";
+
 pub fn init(workspace: Option<&str>) -> Result<Value> {
     let path = requested(workspace)?;
     // Resolve the nearest existing parent before creating any folders.
@@ -356,6 +370,12 @@ pub fn init(workspace: Option<&str>) -> Result<Value> {
     let config = self::path(&real, "autosw.config.json", true, &["json"])?;
     let settings = json!({"schemaVersion":1,"institution":"","writingPreferences":"","templateDirectory":"templates","outputDirectory":"outputs"});
     match atomic_file::create_new(&config, (settings.to_string() + "\n").as_bytes()) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(err(e)),
+    }
+    let guide = self::path(&real, "AGENTS.md", true, &["md"])?;
+    match atomic_file::create_new(&guide, WORKSPACE_GUIDE.as_bytes()) {
         Ok(()) => {}
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
         Err(e) => return Err(err(e)),

@@ -1,5 +1,5 @@
 //! Windows Hancom Automation entry points. File operations stay separate from COM calls.
-use crate::{atomic_file, hangul_preview, hwpx_form, office_convert, office_text::TextMode};
+use crate::{hwpx_form, office_convert, office_text::TextMode, paths};
 use serde_json::json;
 use std::{
     ffi::OsString,
@@ -250,7 +250,6 @@ fn validate_source_pdf(source: &Path, pdf: &Path) -> Result<(), String> {
 
 struct RenderedCopy {
     work: tempfile::TempDir,
-    source_hash: String,
     input_pages: i32,
     saved_pages: i32,
 }
@@ -264,7 +263,7 @@ fn render_copy(
     start: impl FnOnce() -> Result<Box<dyn Hangul>, String>,
     hwp_output: bool,
 ) -> Result<RenderedCopy, String> {
-    let source_hash = hangul_preview::hash_file(source)?;
+    let source_hash = paths::hash_file(source)?;
     let work = tempfile::Builder::new()
         .prefix("mysystem-hangul-")
         .tempdir()
@@ -280,7 +279,7 @@ fn render_copy(
     let local_pdf = work.path().join(CHECKED_PDF);
     let local_hwp = work.path().join(CHECKED_HWP);
     fs::copy(source, &local_source).map_err(|e| e.to_string())?;
-    if hangul_preview::hash_file(&local_source)? != source_hash {
+    if paths::hash_file(&local_source)? != source_hash {
         return Err("원본이 작업 중 변경되어 결과를 공개하지 않았습니다.".into());
     }
     let mut hangul = start()?;
@@ -335,12 +334,11 @@ fn render_copy(
         )?;
     }
     drop(hangul);
-    if hangul_preview::hash_file(source)? != source_hash {
+    if paths::hash_file(source)? != source_hash {
         return Err("원본이 작업 중 변경되어 결과를 공개하지 않았습니다.".into());
     }
     Ok(RenderedCopy {
         work,
-        source_hash,
         input_pages,
         saved_pages,
     })
@@ -419,45 +417,6 @@ pub fn verify_hwp(
     Ok(
         json!({"status":"awaiting-visual-review","inputPages":rendered.input_pages,"savedPages":rendered.saved_pages,"output":output,"pdf":pdf,"verificationHwpx":verification,"format":"HWP"}),
     )
-}
-
-pub fn run_preview(args: &[OsString]) -> Result<String, String> {
-    preview(args, || start(false))
-}
-
-fn preview(
-    args: &[OsString],
-    start: impl FnOnce() -> Result<Box<dyn Hangul>, String>,
-) -> Result<String, String> {
-    let [source, pdf, report] = args else {
-        return Err("hangul-preview create INPUT PDF REPORT".into());
-    };
-    let (source, pdf, report) = (absolute(source)?, absolute(pdf)?, absolute(report)?);
-    validate_source_pdf(&source, &pdf)?;
-    fresh_output(&report)?;
-    distinct_outputs(&pdf, &report)?;
-    let rendered = render_copy(&source, start, false)?;
-    publish(&rendered.work.path().join(CHECKED_PDF), &pdf).map_err(|e| e.to_string())?;
-    let result = (|| {
-        let result = hangul_preview::bind_preview(
-            &source,
-            &pdf,
-            &rendered.source_hash,
-            f64::from(rendered.saved_pages),
-        )?;
-        let text = hwpx_form::pretty(&result)?;
-        atomic_file::create_new(&report, text.as_bytes()).map_err(|e| e.to_string())?;
-        Ok(text)
-    })();
-    let cleaned = rendered
-        .work
-        .close()
-        .map_err(|e| format!("한글 미리보기 임시 파일 정리 실패: {e}"));
-    result
-        .map_err(|e: String| {
-            format!("미리보기 기록 실패. 생성된 PDF는 최신 확인을 통과하지 못했습니다. {e}")
-        })
-        .and_then(|text| cleaned.map(|()| text))
 }
 
 #[cfg(test)]
@@ -676,32 +635,6 @@ mod tests {
         assert!(error.contains("HWPX는 저장됐지만 PDF 저장에 실패"));
         assert_eq!(fs::read(output).unwrap(), HWPX);
         assert_eq!(fs::read(pdf).unwrap(), b"simultaneous write");
-        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 3);
-    }
-
-    #[test]
-    fn preview_binds_output_and_rejects_existing_or_aliased_records() {
-        let root = tempfile::tempdir().unwrap();
-        let [source, _, pdf] = paths(root.path());
-        let report = root.path().join("미리보기.json").into_os_string();
-        fs::write(&source, b"original").unwrap();
-        assert!(
-            preview(&[source.clone(), pdf.clone(), pdf.clone()], || panic!(
-                "출력 경로 별칭"
-            ))
-            .is_err()
-        );
-        let events = Events::default();
-        let args = [source, pdf, report];
-        let text = preview(&args, || Ok(mock(&events, "success", None))).unwrap();
-        assert_eq!(fs::read_to_string(&args[2]).unwrap(), text);
-        let stored = serde_json::from_str(&text).unwrap();
-        assert_eq!(
-            hangul_preview::verify_preview(&stored).unwrap()["pageCount"],
-            2
-        );
-        assert!(preview(&args, || panic!("기존 PDF/보고서 덮어쓰기")).is_err());
-        assert_eq!(fs::read(&args[1]).unwrap(), PDF);
         assert_eq!(fs::read_dir(root.path()).unwrap().count(), 3);
     }
 }

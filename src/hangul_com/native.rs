@@ -6,6 +6,8 @@ use std::{
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     path::Path,
     ptr::null,
+    thread::sleep,
+    time::{Duration, Instant},
 };
 use windows_sys::Win32::{
     Foundation::{ERROR_ALREADY_EXISTS, ERROR_NO_MORE_FILES, GetLastError, INVALID_HANDLE_VALUE},
@@ -32,6 +34,11 @@ impl Session {
     pub(super) fn start(interactive: bool) -> Result<Self, String> {
         let lease = lease()?;
         let session = current_session()?;
+        // Hangul closed by the previous command needs a moment to leave the process list.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !hwp_processes(session)?.is_empty() && Instant::now() < deadline {
+            sleep(Duration::from_millis(200));
+        }
         if !hwp_processes(session)?.is_empty() {
             return Err("한글이 이미 실행 중입니다. 한글을 닫은 뒤 다시 실행하세요.".into());
         }

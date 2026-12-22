@@ -7,11 +7,13 @@ autosw는 로컬 my-system의 문서 작성·한글 출력을 분리하고 개�
 | 구성 | 역할 |
 |---|---|
 | `AGENTS.md` | autosw를 개발하는 AI의 작업 범위와 검증 기준. Codex는 직접, Claude Code는 `CLAUDE.md`(`@AGENTS.md`)를 거쳐 읽음 |
-| `skills/autosw-document/` | 직원의 문서 작성·검토·출력 절차와 종류별 지침의 정본 |
-| `src/main.rs`·`src/workspace.rs`·`src/service.rs` | 명령행, 작업 폴더 경계, 미리보기와 실행 |
+| `skills/autosw-document/` | 문서 작성·한글 출력 절차와 종류별 지침, 보조 AI에게 나눠 맡기는 기준의 정본 |
+| `skills/autosw-ledger/`·`autosw-review/`·`autosw-convert/`·`autosw-setup/` | 장부, 문서 검토, 글 변환, 첫 설정 절차의 정본 |
+| `agents/` | Claude Code에 등록되는 읽기 전용 보조 에이전트(자료 읽기, 사실 대조). Codex 등은 `references/delegate.md`의 기준으로 기본 서브에이전트를 씀 |
+| `src/main.rs`·`src/workspace.rs`·`src/service.rs` | 명령행, 작업 폴더 경계와 안내 파일, 문서 저장·교체 |
 | `src/document_convert.rs`·`src/office_*` | 업무 폴더 안의 HWP·HWPX·DOCX를 평문 Markdown으로 변환 |
 | `src/ledger.rs` | 인원·지출 검증, v1 로컬 JSON 저장·변경 이력, 기간·프로그램 집계와 문서 원고 |
-| `src/hwpx_*`·`src/hangul_*` | HWPX 구조 읽기·생성·양식 작성·대조, 배치 미리보기와 한글 검증 |
+| `src/hwpx_*`·`src/hangul_*` | HWPX 구조 읽기·생성·양식 작성·대조, 한글 프로그램으로 변환·확인 |
 | `runtime/` | 배포용 Windows x64 실행 파일·확인값·의존성 고지 |
 | `examples/`·`tests/` | 합성 원고와 재현 시험 |
 | `.agents/plugins/marketplace.json`·`plugin.json` | GitHub에서 추가하는 Codex 플러그인 카탈로그와 구성 |
@@ -23,11 +25,11 @@ autosw는 로컬 my-system의 문서 작성·한글 출력을 분리하고 개�
 
 ## 분리한 내용
 
-장부는 별도 개인 작업 폴더에서 빈 상태로 시작합니다. 명령행은 service/ledger 코드를 호출하고, 미리보기는 변경 전후와 현재 장부 해시를 고정합니다. 승인 후 파일 잠금 안에서 원본 변경 여부를 다시 확인하고 현재 기록·변경 이력·재실행 식별자를 하나의 JSON에 원자적으로 저장합니다. 집계는 한 번 읽은 자료 버전에서 계산하며 문서 원고에도 조회 조건과 버전을 표시합니다. 저장과 입력 계약의 정본은 [인원·지출 관리](../skills/autosw-document/references/ledger.md)입니다.
+장부는 별도 개인 작업 폴더에서 빈 상태로 시작합니다. `ledger-write`는 운영체제 파일 잠금 안에서 장부를 읽고, 정정·삭제이면 조회 때의 `revision`과 같은지 확인한 뒤 한 요청의 변경 전체를 현재 기록·변경 이력과 함께 하나의 JSON에 원자적으로 저장합니다. 그래서 여러 대화나 보조 AI가 동시에 써도 기록이 사라지지 않습니다. `ledger-undo`는 이력의 이전 값으로 되돌리며, 그 뒤 다시 바뀐 기록은 건드리지 않습니다. 0.2의 `applied` 목록은 읽기 호환을 위해 그대로 둡니다. 집계는 한 번 읽은 자료 버전에서 계산하며 문서 원고에도 조회 조건과 버전을 표시합니다. 저장과 입력 계약의 정본은 [인원·지출 관리](../skills/autosw-ledger/SKILL.md)입니다.
 
 문서 준비·초안·검토·한글 출력 규칙을 범용화했습니다. 문체 기준은 계획·결과·회의·기타 문서로 나누고 기관의 고정 명칭·사업목적·결재선·자료지도 연결을 제거했습니다. 기관 양식과 이전 문서는 사용자가 지정한 작업 폴더에서만 입력받습니다.
 
-마이시스템의 Rust 한글 처리·브라우저 연결·안전 저장을 재사용했습니다. 배치 미리보기의 출처와 고지는 `src/hwpx_layout/data/`에 있습니다. 구조 읽기와 후보 파일 대조를 실제 한글 검증과 구분합니다.
+마이시스템의 Rust 한글 처리·안전 저장을 재사용했습니다. `hwpx_create.rs`·`hwpx_form.rs`·`hwpx_edit.rs`·`hwpx_document.rs`·`hwpx_structure.rs`·`paths.rs`·`office_text.rs` 등은 원본과 같은 내용이며, autosw만의 경계 검사와 파일 교체는 `service.rs`에 둡니다. 0.3.0에서 원본과 같이 그림 미리보기 엔진과 브라우저 연결을 없앴습니다. 저장 전 구조 대조는 실제 한글 확인과 구분합니다.
 
 ## 원본 프로젝트와의 관계
 

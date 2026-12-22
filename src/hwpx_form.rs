@@ -1,10 +1,10 @@
-//! 기존 양식 작성의 구조 조회 → 미리보기 → 승인 해시 확인 → 새 파일 저장.
+//! 기존 양식 작성: 구조 조회 → 바로 작성(저장 전 독립 구조 대조, 저장 후 값·보존 대조).
 use crate::{
     atomic_file,
-    hangul_preview::canonical_path,
     hwpx_document::{inspect_hwpx, load_hwpx, sha256},
-    hwpx_edit::{Prepared, prepare_hwpx, verify_hwpx},
+    hwpx_edit::{prepare_hwpx, verify_hwpx},
     hwpx_structure,
+    paths::canonical_path,
 };
 use serde_json::{Value, json};
 use std::{collections::HashMap, ffi::OsString, fs, io::Read, path::Path};
@@ -49,9 +49,6 @@ pub fn json_stringify(value: &Value) -> String {
         }
         _ => serde_json::to_string(value).unwrap(),
     }
-}
-pub(crate) fn digest(value: &Value) -> String {
-    sha256(json_stringify(value).as_bytes())
 }
 pub(crate) fn read_limited(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
     let file = fs::File::open(path).map_err(|e| e.to_string())?;
@@ -99,12 +96,6 @@ pub(crate) fn destination(path: &Path, extension: &str) -> Result<String, String
     }
     Ok(out)
 }
-pub(crate) fn required_string<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> {
-    value
-        .get(key)
-        .and_then(Value::as_str)
-        .ok_or_else(|| format!("잘못된 미리보기 항목: {key}"))
-}
 pub fn validate_independent(bytes: &[u8]) -> Result<(), String> {
     let independent = hwpx_structure::read_structure(bytes)?;
     if independent != load_hwpx(bytes)?.structure {
@@ -112,88 +103,31 @@ pub fn validate_independent(bytes: &[u8]) -> Result<(), String> {
     }
     Ok(())
 }
-fn plan_body(source: &str, output: &str, request: &Value, prepared: &Prepared) -> Value {
-    json!({"schemaVersion":1,"sourcePath":source,"outputPath":output,"request":request,"preview":prepared.preview,"unassigned":prepared.unassigned,"expectedOutputSha256":prepared.report["outputSha256"],"visualStatus":"not-checked"})
-}
-pub fn create_plan(input: &Path, request: &Value, output: &Path) -> Result<Value, String> {
-    let (source, bytes) = read_source(input)?;
-    let output = destination(output, "hwpx")?;
-    if Path::new(&output).try_exists().map_err(|e| e.to_string())? {
-        return Err("출력 파일이 이미 있습니다. 새 이름을 지정하세요.".into());
-    }
-    let prepared = prepare_hwpx(&bytes, request)?;
-    let mut body = plan_body(&source, &output, request, &prepared);
-    body["planSha256"] = json!(digest(&body));
-    Ok(body)
-}
-pub fn validate_plan(plan: &Value) -> Result<(Prepared, Vec<u8>), String> {
-    let Some(object) = plan.as_object() else {
-        return Err("잘못된 미리보기입니다.".into());
-    };
-    let hash = required_string(plan, "planSha256")?;
-    let mut body = object.clone();
-    body.shift_remove("planSha256");
-    if digest(&Value::Object(body)) != hash {
-        return Err("미리보기 내용이 변경됐습니다.".into());
-    }
-    let source_path = required_string(plan, "sourcePath")?;
-    let output_path = required_string(plan, "outputPath")?;
-    let (source, bytes) = read_source(Path::new(source_path))?;
-    if source != source_path || absolute(Path::new(output_path))? != output_path {
-        return Err("미리보기 경로가 변경됐습니다.".into());
-    }
-    let request = plan.get("request").ok_or("입력이 없습니다.")?;
-    let prepared = prepare_hwpx(&bytes, request)?;
-    let expected = plan_body(
-        &source,
-        &destination(Path::new(output_path), "hwpx")?,
-        request,
-        &prepared,
-    );
-    if digest(&expected) != hash {
-        return Err(
-            "미리보기와 현재 원본·입력·출력 경로가 다릅니다. 미리보기를 다시 확인하세요.".into(),
-        );
-    }
-    Ok((prepared, bytes))
-}
 fn final_report(mut report: Value, output: &str) -> Value {
     report["independentCheck"] = json!("passed");
     report["outputPath"] = json!(output);
     report["status"] = json!("generated-awaiting-visual");
     report
 }
-pub fn apply_plan(plan: &Value, confirmation: &str) -> Result<Value, String> {
-    if Some(confirmation) != plan.get("planSha256").and_then(Value::as_str) {
-        return Err("확인한 미리보기의 SHA-256을 지정하세요.".into());
+/// Prepare, check and publish a new filled form in one step. Existing files are never overwritten.
+pub fn write(input: &Path, request: &Value, output: &Path) -> Result<Value, String> {
+    let (_, source_bytes) = read_source(input)?;
+    if Some(sha256(&source_bytes).as_str()) != request.get("sourceSha256").and_then(Value::as_str) {
+        return Err("입력의 sourceSha256이 원본과 다릅니다. 구조를 다시 읽으세요.".into());
     }
-    let (prepared, source_bytes) = validate_plan(plan)?;
-    let output = required_string(plan, "outputPath")?;
-    if Path::new(output).try_exists().map_err(|e| e.to_string())? {
-        return Err("기존 산출물을 덮어쓰지 않습니다. verify로 기존 파일을 확인하세요.".into());
+    let output = destination(output, "hwpx")?;
+    if Path::new(&output).try_exists().map_err(|e| e.to_string())? {
+        return Err("출력 파일이 이미 있습니다. 새 이름을 지정하세요.".into());
     }
+    let prepared = prepare_hwpx(&source_bytes, request)?;
     validate_independent(&prepared.output)?;
-    let (_, current) = read_source(Path::new(required_string(plan, "sourcePath")?))?;
-    if Some(sha256(&current).as_str())
-        != plan["request"].get("sourceSha256").and_then(Value::as_str)
-    {
-        return Err("원본이 미리보기 이후 변경됐습니다.".into());
-    }
-    atomic_file::create_new(Path::new(output), &prepared.output).map_err(|e| e.to_string())?;
+    atomic_file::create_new(Path::new(&output), &prepared.output).map_err(|e| e.to_string())?;
     let report = verify_hwpx(
         &source_bytes,
-        &plan["request"],
-        &read_limited(Path::new(output), 128 * 1024 * 1024)?,
+        request,
+        &read_limited(Path::new(&output), 128 * 1024 * 1024)?,
     )?;
-    Ok(final_report(report, output))
-}
-pub fn verify_plan(plan: &Value) -> Result<Value, String> {
-    let (_, bytes) = validate_plan(plan)?;
-    let output = required_string(plan, "outputPath")?;
-    let actual = read_limited(Path::new(output), 128 * 1024 * 1024)?;
-    let report = verify_hwpx(&bytes, &plan["request"], &actual)?;
-    validate_independent(&actual)?;
-    Ok(final_report(report, output))
+    Ok(final_report(report, &output))
 }
 pub(crate) fn pretty(value: &Value) -> Result<String, String> {
     fn normalize_zero(value: &mut Value) {
@@ -215,13 +149,11 @@ pub fn run(args: &[OsString]) -> Result<String, String> {
         .collect::<Result<Vec<_>, _>>()?;
     let command = args.first().copied().unwrap_or("--help");
     if command == "--help" {
-        return Ok("inspect --input HWPX [--output JSON]\npreview --input HWPX --request JSON --output 새HWPX --plan 새JSON\napply --plan JSON --confirm 미리보기SHA256\nverify --plan JSON\n".into());
+        return Ok("inspect --input HWPX [--output JSON]\nwrite --input HWPX --request JSON --output 새HWPX\n".into());
     }
     let allowed: &[&str] = match command {
         "inspect" => &["input", "output"],
-        "preview" => &["input", "request", "output", "plan"],
-        "apply" => &["plan", "confirm"],
-        "verify" => &["plan"],
+        "write" => &["input", "request", "output"],
         _ => return Err("알 수 없는 명령입니다. --help를 확인하세요.".into()),
     };
     let mut options = HashMap::new();
@@ -256,30 +188,11 @@ pub fn run(args: &[OsString]) -> Result<String, String> {
                 Ok(text + "\n")
             }
         }
-        "preview" => {
-            let plan = create_plan(
-                Path::new(options["input"]),
-                &read_json(Path::new(options["request"]))?,
-                Path::new(options["output"]),
-            )?;
-            let plan_path = absolute(Path::new(options["plan"]))?;
-            if plan_path.to_lowercase() == required_string(&plan, "outputPath")?.to_lowercase() {
-                return Err("미리보기와 산출물 경로를 분리하세요.".into());
-            }
-            atomic_file::create_new(Path::new(&plan_path), pretty(&plan)?.as_bytes())
-                .map_err(|e| e.to_string())?;
-            let mut result = json!({"planPath": plan_path});
-            result
-                .as_object_mut()
-                .unwrap()
-                .extend(plan.as_object().unwrap().clone());
-            pretty(&result)
-        }
-        "apply" => pretty(&apply_plan(
-            &read_json(Path::new(options["plan"]))?,
-            options["confirm"],
+        _ => pretty(&write(
+            Path::new(options["input"]),
+            &read_json(Path::new(options["request"]))?,
+            Path::new(options["output"]),
         )?),
-        _ => pretty(&verify_plan(&read_json(Path::new(options["plan"]))?)?),
     }
 }
 

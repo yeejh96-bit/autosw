@@ -12,19 +12,16 @@ use std::{
 const COMMANDS: &[(&str, &[&str])] = &[
     ("init", &["workspace"]),
     ("doctor", &["workspace"]),
-    ("guide", &["topic"]),
     ("list", &["workspace"]),
     ("read", &["workspace", "input"]),
     ("write-draft", &["workspace", "output", "content"]),
     ("inspect", &["workspace", "input"]),
     ("convert", &["workspace", "input", "output"]),
+    ("create", &["workspace", "input", "output", "expected"]),
     (
-        "preview",
-        &["workspace", "kind", "input", "output", "request"],
+        "fill",
+        &["workspace", "input", "request", "output", "expected"],
     ),
-    ("apply", &["workspace", "plan", "confirm"]),
-    ("verify", &["workspace", "plan"]),
-    ("render", &["workspace", "input", "output", "engine"]),
     (
         "check-hangul",
         &[
@@ -32,27 +29,13 @@ const COMMANDS: &[(&str, &[&str])] = &[
             "input",
             "output",
             "pdf",
-            "plan",
             "format",
             "verification",
         ],
     ),
-    (
-        "publish",
-        &[
-            "workspace",
-            "report",
-            "confirm",
-            "output",
-            "expected",
-            "reviewed",
-        ],
-    ),
-    ("ledger-preview", &["workspace", "input"]),
-    (
-        "ledger-apply",
-        &["workspace", "plan", "confirm", "approved"],
-    ),
+    ("ledger-write", &["workspace", "input"]),
+    ("ledger-undo", &["workspace", "revision"]),
+    ("ledger-history", &["workspace"]),
     (
         "ledger-query",
         &["workspace", "program", "from", "to", "kind"],
@@ -66,7 +49,7 @@ const COMMANDS: &[(&str, &[&str])] = &[
 fn run(args: &[String]) -> Result<String> {
     let Some(command) = args.first().filter(|s| s.as_str() != "--help") else {
         return Ok(format!(
-            "autosw: {}\n작업 명령은 --workspace <개인폴더>를 사용합니다. 자세한 절차: guide 또는 README.md\n",
+            "autosw: {}\n작업 명령은 --workspace <개인폴더>를 사용합니다. 자세한 절차: docs/usage.md\n",
             COMMANDS
                 .iter()
                 .map(|(name, _)| *name)
@@ -88,14 +71,11 @@ fn run(args: &[String]) -> Result<String> {
             .strip_prefix("--")
             .filter(|s| allowed.contains(s) && !opts.contains_key(s))
             .ok_or("잘못되거나 중복된 인자입니다.")?;
-        let value = if matches!(key, "approved" | "reviewed") {
-            ""
-        } else {
-            rest.next()
-                .filter(|s| !s.starts_with("--"))
-                .map(String::as_str)
-                .ok_or_else(|| format!("--{key} 값이 필요합니다."))?
-        };
+        let value = rest
+            .next()
+            .filter(|s| !s.starts_with("--"))
+            .map(String::as_str)
+            .ok_or_else(|| format!("--{key} 값이 필요합니다."))?;
         opts.insert(key, value);
     }
     let opt = |key| opts.get(key).copied();
@@ -104,7 +84,6 @@ fn run(args: &[String]) -> Result<String> {
     let result = match command.as_str() {
         "init" => workspace::init(workspace)?,
         "doctor" => service::doctor(workspace)?,
-        "guide" => service::guide(opt("topic"))?,
         name => {
             let root = workspace::root(workspace)?;
             match name {
@@ -113,20 +92,13 @@ fn run(args: &[String]) -> Result<String> {
                 "write-draft" => service::write_draft(&root, req("output")?, req("content")?)?,
                 "inspect" => service::inspect(&root, req("input")?)?,
                 "convert" => document_convert::convert(&root, req("input")?, req("output")?)?,
-                "preview" => service::preview(
-                    &root,
-                    req("kind")?,
-                    req("input")?,
-                    req("output")?,
-                    opt("request"),
-                )?,
-                "apply" => service::apply(&root, req("plan")?, req("confirm")?)?,
-                "verify" => service::verify(&root, req("plan")?)?,
-                "render" => service::render(
+                "create" => service::create(&root, req("input")?, req("output")?, opt("expected"))?,
+                "fill" => service::fill(
                     &root,
                     req("input")?,
+                    req("request")?,
                     req("output")?,
-                    opt("engine").unwrap_or("native"),
+                    opt("expected"),
                 )?,
                 "check-hangul" => service::check_hangul(
                     &root,
@@ -134,26 +106,13 @@ fn run(args: &[String]) -> Result<String> {
                         input: req("input")?,
                         output: req("output")?,
                         pdf: req("pdf")?,
-                        plan: opt("plan"),
                         format: opt("format").unwrap_or("HWPX"),
                         verification: opt("verification"),
                     },
                 )?,
-                "publish" => service::publish(
-                    &root,
-                    req("report")?,
-                    req("confirm")?,
-                    req("output")?,
-                    opt("expected"),
-                    opt("reviewed").is_some(),
-                )?,
-                "ledger-preview" => ledger::preview_file(&root, req("input")?)?,
-                "ledger-apply" => ledger::apply(
-                    &root,
-                    req("plan")?,
-                    req("confirm")?,
-                    opt("approved").is_some(),
-                )?,
+                "ledger-write" => ledger::write_file(&root, req("input")?)?,
+                "ledger-undo" => ledger::undo(&root, req("revision")?)?,
+                "ledger-history" => ledger::history(&root)?,
                 "ledger-query" | "ledger-report" => {
                     let mut filter = json!({});
                     for key in ["program", "from", "to", "kind"] {
