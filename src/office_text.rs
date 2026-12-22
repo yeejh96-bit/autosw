@@ -1,4 +1,5 @@
-//! 평문 변환의 기존 Node/.NET 차이를 유지한다. 작성용 엄격 XML과 분리한다.
+//! 평문 변환의 XML 읽기. Node 방식은 이전 출력을 그대로 유지하고, 기본 방식의 문단·표 배치는
+//! office_blocks가 맡는다. 작성용 엄격 XML과 분리한다.
 use crate::input::is_space;
 use regex::Regex;
 use std::{collections::HashMap, sync::LazyLock};
@@ -369,32 +370,7 @@ fn powershell_paragraphs(xml: &str, namespace: &str, docx: bool) -> Result<Vec<S
         },
     )
     .map_err(|e| format!("XML을 읽을 수 없습니다: {e}"))?;
-    let mut paragraphs = vec![];
-    for paragraph in document
-        .descendants()
-        .filter(|n| n.has_tag_name((namespace, "p")))
-    {
-        let mut text = String::new();
-        for node in paragraph
-            .descendants()
-            .skip(1)
-            .filter(|n| n.is_element() && n.tag_name().namespace() == Some(namespace))
-        {
-            match node.tag_name().name() {
-                "t" => {
-                    for child in node.descendants().filter(|n| n.is_text()) {
-                        let value = child.text().unwrap_or("");
-                        text.push_str(value);
-                    }
-                }
-                "tab" if docx => text.push('\t'),
-                "br" | "cr" if docx => text.push(' '),
-                _ => {}
-            }
-        }
-        paragraphs.push(decode_dotnet_references(&text));
-    }
-    Ok(paragraphs)
+    crate::office_blocks::read(document.root(), namespace, docx, decode_dotnet_references)
 }
 
 // 일반 공백과 CDATA를 DOM이 합치기 전에 구분한다. xml:space는 상속한다.
@@ -566,13 +542,95 @@ mod tests {
         }
     }
     #[test]
-    fn namespaces_and_nested_paragraphs_keep_existing_text_order() {
+    fn node_repeats_nested_paragraphs_and_default_writes_them_once() {
         let xml = format!(
             "<root xmlns:x='{HWP}' xmlns:f='foreign'><x:p><x:t>앞</x:t><f:t>제외</f:t><x:p><x:t>안</x:t></x:p><x:t>뒤</x:t></x:p></root>"
         );
-        for mode in [TextMode::Node, TextMode::PowerShell] {
-            assert_eq!(paragraphs(&xml, false, mode).unwrap(), vec!["앞안뒤", "안"]);
-        }
+        assert_eq!(
+            paragraphs(&xml, false, TextMode::Node).unwrap(),
+            vec!["앞안뒤", "안"]
+        );
+        assert_eq!(
+            paragraphs(&xml, false, TextMode::PowerShell).unwrap(),
+            vec!["앞뒤", "안"]
+        );
+    }
+    fn cell(row: usize, column: usize, body: &str) -> String {
+        format!("<tc><subList>{body}</subList><cellAddr colAddr='{column}' rowAddr='{row}'/></tc>")
+    }
+    fn hwp(body: &str) -> Vec<String> {
+        let xml = format!("<sec xmlns='{HWP}'>{body}</sec>");
+        paragraphs(&xml, false, TextMode::PowerShell).unwrap()
+    }
+    #[test]
+    fn hwpx_table_appears_once_with_rows_columns_and_merged_positions() {
+        let p = |text: &str| format!("<p><run><t>{text}</t></run></p>");
+        let table = format!(
+            "<p><run><t>앞</t><tbl><caption><subList>{}</subList></caption><tr>{}{}</tr><tr>{}{}</tr><tr>{}{}</tr></tbl><t>뒤</t></run></p>",
+            p("표 제목"),
+            cell(0, 0, &p("구분")),
+            cell(0, 1, &p("인원")),
+            cell(1, 0, &p("")),
+            cell(1, 1, &p(" ")),
+            // 세로 병합으로 첫 칸이 빠진 줄도 둘째 칸의 위치를 지킨다.
+            cell(2, 1, &(p("12") + &p("a|b"))),
+            cell(2, 2, &p("15")),
+        );
+        assert_eq!(
+            hwp(&table),
+            vec![
+                "앞",
+                "표 제목",
+                "| 구분 | 인원 |  |\r\n|---|---|---|\r\n|  | 12<br>a\\|b | 15 |",
+                "뒤"
+            ]
+        );
+    }
+    #[test]
+    fn single_cell_boxes_unfold_and_inner_tables_follow_the_outer_table() {
+        let p = |text: &str| format!("<p><t>{text}</t></p>");
+        let inner = format!(
+            "<p><tbl><tr>{}{}</tr></tbl></p>",
+            cell(0, 0, &p("가")),
+            cell(0, 1, &p("나"))
+        );
+        let outer = format!(
+            "<p><tbl><tr>{}{}</tr></tbl></p>",
+            cell(0, 0, &p("내용")),
+            cell(0, 1, &inner)
+        );
+        let boxed = format!(
+            "<p><tbl><tr>{}</tr></tbl></p>",
+            cell(0, 0, &(p("제목") + &outer))
+        );
+        assert_eq!(
+            hwp(&boxed),
+            vec![
+                "제목",
+                "| 내용 | [안쪽 표 1] |\r\n|---|---|",
+                "[안쪽 표 1]",
+                "| 가 | 나 |\r\n|---|---|"
+            ]
+        );
+    }
+    #[test]
+    fn docx_table_uses_grid_positions() {
+        let xml = format!(
+            "<w:body xmlns:w='{WORD}'><w:p><w:r><w:t>앞</w:t></w:r></w:p><w:tbl><w:tr><w:tc><w:tcPr><w:gridSpan w:val='2'/></w:tcPr><w:p><w:r><w:t>합계</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>3</w:t></w:r></w:p></w:tc></w:tr><w:sdt><w:sdtContent><w:tr><w:tc><w:p><w:r><w:t>가</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>1</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>2</w:t></w:r></w:p></w:tc></w:tr></w:sdtContent></w:sdt></w:tbl></w:body>"
+        );
+        assert_eq!(
+            paragraphs(&xml, true, TextMode::PowerShell).unwrap(),
+            vec!["앞", "| 합계 |  | 3 |\r\n|---|---|---|\r\n| 가 | 1 | 2 |"]
+        );
+    }
+    #[test]
+    fn too_deep_structures_are_reported() {
+        let xml = format!(
+            "<sec xmlns='{HWP}'>{}{}</sec>",
+            "<run>".repeat(400),
+            "</run>".repeat(400)
+        );
+        assert!(paragraphs(&xml, false, TextMode::PowerShell).is_err());
     }
     #[test]
     fn modes_keep_whitespace_and_undefined_entities_contracts() {

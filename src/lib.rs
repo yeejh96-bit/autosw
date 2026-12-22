@@ -11,6 +11,7 @@ pub mod hwpx_form;
 pub mod hwpx_structure;
 pub mod input;
 pub mod ledger;
+mod office_blocks;
 pub mod office_convert;
 pub mod office_dtd;
 pub mod office_text;
