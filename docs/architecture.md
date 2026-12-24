@@ -6,7 +6,7 @@ autosw는 로컬 my-system의 문서 작성·한글 출력을 분리하고 개�
 
 | 구성 | 역할 |
 |---|---|
-| `AGENTS.md` | autosw를 개발하는 AI의 작업 범위와 검증 기준. Codex는 직접, Claude Code는 `CLAUDE.md`(`@AGENTS.md`)를 거쳐 읽음 |
+| `AGENTS.md` | autosw를 개발하는 AI의 작업 범위와 검증 기준. Codex는 직접 읽음. Claude Code는 2.1.277부터 직접 읽을 수 있지만, 옛 판을 위해 둔 `CLAUDE.md`(`@AGENTS.md`)가 있어 이 저장소에서는 그것을 거쳐 읽음 |
 | `skills/autosw-document/` | 문서 작성·한글 출력 절차와 종류별 지침, 보조 AI에게 나눠 맡기는 기준의 정본 |
 | `skills/autosw-ledger/`·`autosw-review/`·`autosw-convert/`·`autosw-setup/` | 장부, 문서 검토, 글 변환, 첫 설정 절차의 정본 |
 | `agents/` | Claude Code에 등록되는 읽기 전용 보조 에이전트(자료 읽기, 사실 대조). Codex 등은 `references/delegate.md`의 기준으로 기본 서브에이전트를 씀 |

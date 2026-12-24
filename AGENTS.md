@@ -29,5 +29,5 @@ autosw는 사회복지 문서 작성·한글파일 처리·문서 글 변환과 
 - 스킬 이름만 보고 고르는 도구가 있으므로 이름에 맡는 업무를 드러내고, 서로 다른 업무를 한 스킬에 합치지 않는다.
 - 지침은 목표·조건·멈출 때를 적는다. 최신 모델이 스스로 하는 일(단계별 진행 보고, 반복 검증, 강조 문구)을 되풀이해 적지 않는다. AI 모델 이름을 스킬 본문에 적지 않는다.
 - 지원 환경과 한계를 `README.md`와 `docs/support.md`에 반영한다. 확인하지 않은 ChatGPT·Claude 계정·앱·한글 버전의 동작을 보장하지 않는다.
-- Codex(`plugin.json`, `.agents/plugins/`)와 Claude Code(`.claude-plugin/`) 구성은 같은 `skills/`·`scripts/`·`runtime/`을 공유한다. `agents/`의 보조 에이전트는 Claude Code에서만 등록되므로, 스킬은 그것이 없는 도구에서도 같은 일을 할 수 있게 쓴다. 한쪽 전용 기능에 의존하는 지침을 스킬에 넣지 않고, 버전·이름·설명을 두 구성에서 함께 맞춘다. Claude Code는 `AGENTS.md`를 직접 읽지 않으므로 개발용 `CLAUDE.md`는 `@AGENTS.md` 한 줄만 두고 규칙은 이 파일에서만 관리한다. 플러그인 설치 사용자에게는 `CLAUDE.md`가 적용되지 않는다.
+- Codex(`plugin.json`, `.agents/plugins/`)와 Claude Code(`.claude-plugin/`) 구성은 같은 `skills/`·`scripts/`·`runtime/`을 공유한다. `agents/`의 보조 에이전트는 Claude Code에서만 등록되므로, 스킬은 그것이 없는 도구에서도 같은 일을 할 수 있게 쓴다. 한쪽 전용 기능에 의존하는 지침을 스킬에 넣지 않고, 버전·이름·설명을 두 구성에서 함께 맞춘다. Claude Code는 2.1.277부터 `CLAUDE.md`가 없을 때 `AGENTS.md`를 직접 읽는다. 그보다 옛 판에서도 같은 규칙이 적용되도록 개발용 `CLAUDE.md`는 `@AGENTS.md` 한 줄로 유지하고 규칙은 이 파일에서만 관리한다. 플러그인 설치 사용자에게는 `CLAUDE.md`가 적용되지 않는다.
 - 외부 코드의 저작권·라이선스 고지를 유지한다. 최종 배포 파일 목록을 점검하여 운영 자료와 설치자의 개인 설정이 포함되지 않았는지 확인한다.
